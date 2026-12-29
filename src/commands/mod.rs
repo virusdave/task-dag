@@ -127,10 +127,35 @@ fn model_token(value: &str) -> Result<String> {
         Err("test token is invalid".into())
     }
 }
+/// A set, non-empty environment value; unset, empty and non-UTF-8 count as absent.
+fn env_value(name: &str) -> Option<String> {
+    std::env::var(name).ok().filter(|value| !value.is_empty())
+}
+
+/// The claimer's host and session. The launcher's TASK_DAG_CLAIMER_HOST and
+/// TASK_DAG_CLAIMER_PID name the long-lived worker; task-dag's own PID exits
+/// as soon as the command does, so it is only the last resort.
 pub(crate) fn identity() -> (String, String) {
-    let host = std::env::var("HOSTNAME").unwrap_or_else(|_| "unknown-host".into());
-    let session =
-        std::env::var("TASKDAG_SESSION_ID").unwrap_or_else(|_| format!("pid-{}", process::id()));
+    let host = env_value("TASK_DAG_CLAIMER_HOST")
+        .or_else(|| env_value("HOSTNAME"))
+        .or_else(|| {
+            std::fs::read_to_string("/proc/sys/kernel/hostname")
+                .ok()
+                .and_then(|name| name.trim().split('.').next().map(str::to_owned))
+                .filter(|name| !name.is_empty())
+        })
+        .unwrap_or_else(|| "unknown-host".into());
+    let session = env_value("TASKDAG_SESSION_ID")
+        .or_else(|| {
+            env_value("TASK_DAG_CLAIMER_PID")
+                .filter(|pid| {
+                    pid.len() <= 10
+                        && pid.bytes().all(|b| b.is_ascii_digit())
+                        && pid.bytes().any(|b| b != b'0')
+                })
+                .map(|pid| format!("pid-{pid}"))
+        })
+        .unwrap_or_else(|| format!("pid-{}", process::id()));
     (host, session)
 }
 
@@ -141,8 +166,12 @@ pub(crate) fn checked_identity(owner: &str) -> Result<(String, String)> {
     crate::model::bounded("claim session", &session, 256)?;
     Ok((host, session))
 }
+/// The claimer's name for claims made without --owner, such as born-claimed
+/// breakdown children: the launcher's TASK_DAG_CLAIMER, else the Linux user.
 pub(crate) fn default_owner() -> String {
-    std::env::var("USER").unwrap_or_else(|_| "task-dag-bootstrap".into())
+    env_value("TASK_DAG_CLAIMER")
+        .or_else(|| env_value("USER"))
+        .unwrap_or_else(|| "task-dag-bootstrap".into())
 }
 pub(crate) fn print_json(value: &Value) -> Result<()> {
     println!(

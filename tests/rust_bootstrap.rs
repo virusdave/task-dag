@@ -43,8 +43,27 @@ fn ok(cwd: &Path, args: &[&str]) -> String {
     );
     String::from_utf8(out.stdout).unwrap().trim().into()
 }
+/// Claimer identity comes from the environment, which on worker hosts carries
+/// the launcher's TASK_DAG_CLAIMER*; give every run a fixed identity instead.
+fn hermetic(command: &mut Command) -> &mut Command {
+    for name in [
+        "TASK_DAG_CLAIMER",
+        "TASK_DAG_CLAIMER_HOST",
+        "TASK_DAG_CLAIMER_PID",
+    ] {
+        command.env_remove(name);
+    }
+    command
+        .env("USER", "fixture-user")
+        .env("HOSTNAME", "fixture-host")
+}
 fn cli(cwd: &Path, args: &[&str], token: &str, time: u64) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_task-dag"))
+    cli_env(cwd, args, token, time, &[])
+}
+/// Runs the CLI with extra environment; an empty value removes the variable.
+fn cli_env(cwd: &Path, args: &[&str], token: &str, time: u64, env: &[(&str, &str)]) -> Output {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_task-dag"));
+    hermetic(&mut command)
         .current_dir(cwd)
         .args(args)
         .env("TASK_DAG_BIN", env!("CARGO_BIN_EXE_task-dag"))
@@ -55,9 +74,15 @@ fn cli(cwd: &Path, args: &[&str], token: &str, time: u64) -> Output {
         .env(
             "TASKDAG_TEST_RUNTIME_REMOTE",
             cwd.parent().unwrap().join("runtime-origin.git"),
-        )
-        .output()
-        .unwrap()
+        );
+    for (name, value) in env {
+        if value.is_empty() {
+            command.env_remove(name);
+        } else {
+            command.env(name, value);
+        }
+    }
+    command.output().unwrap()
 }
 fn success(cwd: &Path, args: &[&str], token: &str, time: u64) -> serde_json::Value {
     let out = cli(cwd, args, token, time);
@@ -71,7 +96,7 @@ fn success(cwd: &Path, args: &[&str], token: &str, time: u64) -> serde_json::Val
 }
 
 fn uncertain(cwd: &Path, args: &[&str], token: &str, time: u64) {
-    let out = Command::new(env!("CARGO_BIN_EXE_task-dag"))
+    let out = hermetic(&mut Command::new(env!("CARGO_BIN_EXE_task-dag")))
         .current_dir(cwd)
         .args(args)
         .env("TASK_DAG_BIN", env!("CARGO_BIN_EXE_task-dag"))
@@ -121,7 +146,7 @@ fn recover_success(
         authorization_path.display(),
         receipt_path.display()
     );
-    let out = Command::new("bash")
+    let out = hermetic(&mut Command::new("bash"))
         .current_dir(cwd)
         .args(["-c", &script])
         .env("TASK_DAG_BIN", env!("CARGO_BIN_EXE_task-dag"))
@@ -1824,6 +1849,114 @@ fn bare_origin_claims_breakdown_and_ops_atomicity_ignore_historical_journal() {
     );
     let done = success(&a, &["show", child], "unused-token-000", 106);
     assert_eq!(done["state"], "done");
+    let active_record = |id: &str| -> serde_json::Value {
+        let reference = format!("refs/heads/tasks/active/{id}");
+        let state = ok(&a, &["ls-remote", "origin", &reference])
+            .split_whitespace()
+            .next()
+            .unwrap()
+            .to_owned();
+        ok(&a, &["fetch", "origin", &state]);
+        serde_json::from_str(&ok(&a, &["show", "-s", "--format=%B", &state])).unwrap()
+    };
+    let launcher = [
+        ("TASK_DAG_CLAIMER", "github-worker:%9:4242"),
+        ("TASK_DAG_CLAIMER_HOST", "fleet-host"),
+        ("TASK_DAG_CLAIMER_PID", "4242"),
+        ("TASKDAG_SESSION_ID", ""),
+    ];
+    let claimed_parent = cli_env(
+        &a,
+        &[
+            "create",
+            "--operation-id",
+            "claimer-parent",
+            "--title",
+            "Claimer parent",
+            "--description",
+            "claims made without --owner name the launcher's worker",
+            "--claim",
+        ],
+        "claimer-parent-tok",
+        106,
+        &launcher,
+    );
+    assert!(
+        claimed_parent.status.success(),
+        "{}",
+        String::from_utf8_lossy(&claimed_parent.stderr)
+    );
+    let claimed_parent: serde_json::Value = serde_json::from_slice(&claimed_parent.stdout).unwrap();
+    let parent_id = claimed_parent["taskId"].as_str().unwrap();
+    let parent_record = active_record(parent_id);
+    assert_eq!(parent_record["owner"], "github-worker:%9:4242");
+    assert_eq!(parent_record["host"], "fleet-host");
+    assert_eq!(parent_record["sessionId"], "pid-4242");
+    let claimer_spec = root.join("claimer-spec.json");
+    fs::write(
+        &claimer_spec,
+        r#"{"operationId":"claimer-split","children":[{"key":"born","title":"Born claimed","description":"born claimed child","requires":[],"claim":true}]}"#,
+    )
+    .unwrap();
+    let split = cli_env(
+        &a,
+        &[
+            "breakdown",
+            parent_id,
+            "--spec",
+            claimer_spec.to_str().unwrap(),
+            "--claim-token",
+            claimed_parent["claimToken"].as_str().unwrap(),
+        ],
+        "claimer-child-toke",
+        106,
+        &launcher,
+    );
+    assert!(
+        split.status.success(),
+        "{}",
+        String::from_utf8_lossy(&split.stderr)
+    );
+    let split: serde_json::Value = serde_json::from_slice(&split.stdout).unwrap();
+    let born = active_record(split["children"][0]["taskId"].as_str().unwrap());
+    assert_eq!(born["owner"], "github-worker:%9:4242");
+    assert_eq!(born["host"], "fleet-host");
+    assert_eq!(born["sessionId"], "pid-4242");
+    // Empty or malformed launcher values fall back to the user, HOSTNAME, and task-dag's own PID.
+    let fallback = cli_env(
+        &a,
+        &[
+            "create",
+            "--operation-id",
+            "claimer-fallback",
+            "--title",
+            "Claimer fallback",
+            "--description",
+            "unusable launcher values are ignored",
+            "--claim",
+        ],
+        "claimer-fallback-t",
+        106,
+        &[
+            ("TASK_DAG_CLAIMER", ""),
+            ("TASK_DAG_CLAIMER_HOST", ""),
+            ("TASK_DAG_CLAIMER_PID", "12x"),
+            ("TASKDAG_SESSION_ID", ""),
+        ],
+    );
+    assert!(
+        fallback.status.success(),
+        "{}",
+        String::from_utf8_lossy(&fallback.stderr)
+    );
+    let fallback: serde_json::Value = serde_json::from_slice(&fallback.stdout).unwrap();
+    let fallback_record = active_record(fallback["taskId"].as_str().unwrap());
+    assert_eq!(fallback_record["owner"], "fixture-user");
+    assert_eq!(fallback_record["host"], "fixture-host");
+    let session = fallback_record["sessionId"].as_str().unwrap();
+    assert!(
+        session.starts_with("pid-") && session != "pid-12x" && session[4..].parse::<u32>().is_ok()
+    );
     let registry = a.join(".git/task-dag/native-claims");
     let entries: Vec<_> = fs::read_dir(&registry).unwrap().collect();
     assert!(
