@@ -132,6 +132,25 @@ fn env_value(name: &str) -> Option<String> {
     std::env::var(name).ok().filter(|value| !value.is_empty())
 }
 
+/// Adds the worker fields to a new active record: copied from `prior` (renew
+/// keeps the claim's original worker), else read from this claimer's
+/// launcher variables. Unusable values are left out, because display-only
+/// metadata must never fail a claim.
+pub(crate) fn add_worker_fields(record: &mut Value, prior: Option<&Value>) {
+    let Some(map) = record.as_object_mut() else {
+        return;
+    };
+    for (field, variable) in crate::model::WORKER_FIELDS {
+        let value = match prior {
+            Some(prior) => prior.get(field).cloned(),
+            None => env_value(variable).map(Value::String),
+        };
+        if let Some(value) = value.filter(crate::model::worker_field_valid) {
+            map.insert(field.into(), value);
+        }
+    }
+}
+
 /// The claimer's host and session. The launcher's TASK_DAG_CLAIMER_HOST and
 /// TASK_DAG_CLAIMER_PID name the long-lived worker; task-dag's own PID exits
 /// as soon as the command does, so it is only the last resort.

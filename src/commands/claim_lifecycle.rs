@@ -31,11 +31,13 @@ pub(crate) fn renew(id: &str, token: &str, ttl: u64, operation: &str) -> Result<
     let old = snap.refs[&r].clone();
     repository::materialize(std::slice::from_ref(&old))?;
     let now = super::timestamp()?;
-    let claim = model::validate_claim(git::object_json(&old)?, token, id, now)?;
+    let prior = git::object_json(&old)?;
+    let claim = model::validate_claim(prior.clone(), token, id, now)?;
     let expires = now
         .checked_add(ttl.checked_mul(3600).ok_or("ttl overflow")?)
         .ok_or("ttl overflow")?;
-    let record = json!({"attemptId":logical,"claimToken":claim.claim_token,"claimedAt":claim.claimed_at,"expiresAt":expires,"formatVersion":2,"host":claim.host,"logicalId":logical,"operationId":logical,"owner":claim.owner,"sessionId":claim.session_id,"taskId":id,"taskOid":claim.task_oid});
+    let mut record = json!({"attemptId":logical,"claimToken":claim.claim_token,"claimedAt":claim.claimed_at,"expiresAt":expires,"formatVersion":2,"host":claim.host,"logicalId":logical,"operationId":logical,"owner":claim.owner,"sessionId":claim.session_id,"taskId":id,"taskOid":claim.task_oid});
+    super::add_worker_fields(&mut record, Some(&prior));
     let new = git::commit(&record, &[old.clone(), claim.task_oid])?;
     let result = json!({"claimToken":token,"expiresAt":expires,"taskId":id});
     let (receipt_ref, receipt_oid) = receipts::create(

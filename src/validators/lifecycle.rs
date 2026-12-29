@@ -1,4 +1,4 @@
-use super::{digest, id_oid, object, task};
+use super::{active_object, digest, id_oid, object, task};
 use crate::{Result, git, model};
 use serde_json::Value;
 use std::collections::BTreeSet;
@@ -252,9 +252,8 @@ pub(crate) fn current_lifecycle(state: &str, oid: &str, id: &str) -> Result<Valu
                 &["logicalId", "releasedBlock"],
             ],
         )?,
-        "active" => object(
+        "active" => active_object(
             oid,
-            "active",
             &[
                 "attemptId",
                 "claimToken",
@@ -733,9 +732,8 @@ pub(crate) fn lifecycle(state: &str, oid: &str, id: &str) -> Result<Value> {
                 &["logicalId", "releasedBlock"],
             ],
         )?,
-        "active" => object(
+        "active" => active_object(
             oid,
-            "active",
             &[
                 "attemptId",
                 "claimToken",

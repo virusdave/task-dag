@@ -1,4 +1,6 @@
-use super::{checked_identity, claim_token, default_owner, print_json, timestamp};
+use super::{
+    add_worker_fields, checked_identity, claim_token, default_owner, print_json, timestamp,
+};
 use crate::{
     Result, git,
     model::{self, BreakdownSpec, Update},
@@ -117,7 +119,9 @@ pub(crate) fn breakdown(id: &str, path: &str, claim_token_arg: &str) -> Result<(
         let record = if child.claim {
             let now = timestamp()?;
             let (host, session_id) = checked_identity(&owner)?;
-            json!({"attemptId":model::framed_digest("breakdown-claim-attempt", &["breakdown",&spec.operation_id,&child.key,token.as_ref().unwrap()]),"claimToken":token,"claimedAt":now,"expiresAt":now+12*3600,"formatVersion":2,"host":host,"logicalId":model::framed_digest("breakdown-claim-logical", &["breakdown",&spec.operation_id,&child.key]),"owner":owner,"sessionId":session_id,"taskId":child_id,"taskOid":task})
+            let mut record = json!({"attemptId":model::framed_digest("breakdown-claim-attempt", &["breakdown",&spec.operation_id,&child.key,token.as_ref().unwrap()]),"claimToken":token,"claimedAt":now,"expiresAt":now+12*3600,"formatVersion":2,"host":host,"logicalId":model::framed_digest("breakdown-claim-logical", &["breakdown",&spec.operation_id,&child.key]),"owner":owner,"sessionId":session_id,"taskId":child_id,"taskOid":task});
+            add_worker_fields(&mut record, None);
+            record
         } else {
             json!({"formatVersion":2,"operationId":spec.operation_id,"taskId":child_id,"taskOid":task})
         };

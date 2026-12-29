@@ -1,4 +1,6 @@
-use super::{checked_identity, claim_token, default_owner, print_json, timestamp};
+use super::{
+    add_worker_fields, checked_identity, claim_token, default_owner, print_json, timestamp,
+};
 use crate::{
     Result,
     cli::Create,
@@ -191,7 +193,7 @@ pub(crate) fn create(args: Create) -> Result<()> {
     };
     let owner = default_owner();
     let (host, session_id) = checked_identity(&owner)?;
-    let (state, record) = if args.claim {
+    let (state, mut record) = if args.claim {
         (
             "active",
             json!({"attemptId":model::framed_digest("create-claim-attempt", &[&args.operation_id,&id,token.as_ref().unwrap()]),"claimToken":token,"claimedAt":now,"expiresAt":now+12*3600,"formatVersion":2,"host":host,"logicalId":model::framed_digest("create-logical", &["create",&args.operation_id]),"operationId":args.operation_id,"semanticId":semantic,"owner":owner,"sessionId":session_id,"taskId":id,"taskOid":task}),
@@ -202,6 +204,9 @@ pub(crate) fn create(args: Create) -> Result<()> {
             json!({"formatVersion":2,"operationId":args.operation_id,"semanticId":semantic,"taskId":id,"taskOid":task}),
         )
     };
+    if args.claim {
+        add_worker_fields(&mut record, None);
+    }
     let state_oid = git::commit(&record, std::slice::from_ref(&task))?;
     let r = model::state_ref(state, &id);
     let result = json!({"claimToken":token,"owner":if args.claim {Some(owner)} else {None},"ref":r,"stateOid":state_oid,"taskId":id,"taskOid":task});

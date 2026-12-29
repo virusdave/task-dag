@@ -1,4 +1,4 @@
-use super::{checked_identity, claim_token, print_json, timestamp};
+use super::{add_worker_fields, checked_identity, claim_token, print_json, timestamp};
 use crate::{
     Result, git,
     model::{self, Update},
@@ -62,7 +62,8 @@ pub(crate) fn claim(id: &str, owner: &str, ttl: u64, operation: &str) -> Result<
     let expires = now
         .checked_add(ttl.checked_mul(3600).ok_or("ttl overflow")?)
         .ok_or("ttl overflow")?;
-    let record = json!({"attemptId":model::framed_digest("claim-attempt", &[&logical,&now.to_string(),&token]),"claimToken":token,"claimedAt":now,"expiresAt":expires,"formatVersion":2,"host":host,"logicalId":logical,"operationId":operation,"semanticId":semantic,"owner":owner,"sessionId":session_id,"taskId":id,"taskOid":task});
+    let mut record = json!({"attemptId":model::framed_digest("claim-attempt", &[&logical,&now.to_string(),&token]),"claimToken":token,"claimedAt":now,"expiresAt":expires,"formatVersion":2,"host":host,"logicalId":logical,"operationId":operation,"semanticId":semantic,"owner":owner,"sessionId":session_id,"taskId":id,"taskOid":task});
+    add_worker_fields(&mut record, None);
     let new = git::commit(&record, &[old.clone(), task])?;
     let result =
         json!({"claimToken":token,"expiresAt":expires,"owner":owner,"stateOid":new,"taskId":id});

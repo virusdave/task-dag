@@ -107,14 +107,21 @@ impl Fixture {
     }
 
     fn active(&self, token: &str, extra_body: usize) {
+        self.active_with(token, extra_body, json!({}));
+    }
+
+    fn active_with(&self, token: &str, extra_body: usize, fields: serde_json::Value) {
         let tree = git(&self.work, &["mktree"], "");
-        let mut message = serde_json::to_string(&json!({
+        let mut record = json!({
             "attemptId": "b".repeat(64), "claimToken": token, "claimedAt": 1,
             "expiresAt": 2, "formatVersion": 2, "host": "host",
             "logicalId": "c".repeat(64), "owner": "owner", "sessionId": "session",
             "taskId": self.id, "taskOid": self.task_oid
-        }))
-        .unwrap();
+        });
+        for (key, value) in fields.as_object().unwrap() {
+            record[key] = value.clone();
+        }
+        let mut message = serde_json::to_string(&record).unwrap();
         message.push_str(&" ".repeat(extra_body));
         let commit = git(&self.work, &["commit-tree", &tree], &message);
         git(
@@ -341,6 +348,31 @@ fn absent_or_stale_remote_active_removes_only_registry_entry() {
     fixture.active("different-token", 0);
     assert!(fixture.guard().status.success());
     assert!(!entry.exists());
+}
+
+#[test]
+fn remote_active_worker_fields_must_be_bounded_strings() {
+    for fields in [
+        json!({"workerWindow": "w_211", "workerTarget": "workers:3", "workerPane": "%222"}),
+        json!({"workerPane": "%9", "operationId": "op", "reclaimRequired": true}),
+    ] {
+        let fixture = Fixture::new();
+        let entry = fixture.registry(&fixture.token);
+        fixture.active_with("different-token", 0, fields);
+        assert!(fixture.guard().status.success());
+        assert!(!entry.exists());
+    }
+    for fields in [
+        json!({"workerPane": 9}),
+        json!({"workerTarget": "workers\u{7}:3"}),
+        json!({"workerFoo": "x"}),
+    ] {
+        let fixture = Fixture::new();
+        let entry = fixture.registry(&fixture.token);
+        fixture.active_with("different-token", 0, fields);
+        assert!(!fixture.guard().status.success());
+        assert!(entry.exists());
+    }
 }
 
 #[test]

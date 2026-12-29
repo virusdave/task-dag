@@ -198,9 +198,10 @@ pub(crate) fn recover(
         .ok_or("ttl overflow")?;
     let token = claim_token()?;
     let logical = model::framed_digest("recover-claim-logical", &[id, owner, operation]);
-    let record = json!({"attemptId":model::framed_digest("recover-claim-attempt", &[&logical,&now.to_string(),&token]),
+    let mut record = json!({"attemptId":model::framed_digest("recover-claim-attempt", &[&logical,&now.to_string(),&token]),
         "claimToken":token,"claimedAt":now,"expiresAt":expires,"formatVersion":2,"host":host,"logicalId":logical,
         "operationId":operation,"owner":owner,"sessionId":session_id,"taskId":id,"taskOid":prior.task_oid});
+    super::add_worker_fields(&mut record, None);
     let new = git::commit(&record, &[old.clone(), prior.task_oid])?;
     let result =
         json!({"claimToken":token,"expiresAt":expires,"owner":owner,"stateOid":new,"taskId":id});

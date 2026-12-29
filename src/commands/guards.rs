@@ -544,6 +544,9 @@ fn validate_active(v: &Value, id: &str) -> Result<()> {
         "sessionId",
         "taskId",
         "taskOid",
+        "workerPane",
+        "workerTarget",
+        "workerWindow",
     ];
     let required = [
         "attemptId",
@@ -561,6 +564,7 @@ fn validate_active(v: &Value, id: &str) -> Result<()> {
     let optional: BTreeSet<_> = object
         .keys()
         .filter(|k| !required.contains(&k.as_str()))
+        .filter(|k| !model::WORKER_FIELDS.iter().any(|(field, _)| field == k))
         .map(String::as_str)
         .collect();
     let valid_optional = optional.is_empty()
@@ -575,6 +579,14 @@ fn validate_active(v: &Value, id: &str) -> Result<()> {
         || v["taskId"] != id
     {
         return Err("matched remote active claim has invalid schema".into());
+    }
+    for (field, _) in model::WORKER_FIELDS {
+        if let Some(value) = object.get(field) {
+            strict_bounded(
+                field,
+                value.as_str().ok_or("active worker field malformed")?,
+            )?;
+        }
     }
     for key in [
         "attemptId",

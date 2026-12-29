@@ -8,6 +8,20 @@ use crate::{Result, git, repository::Snapshot};
 pub(crate) const ACTIVATION: &str = "refs/heads/tasks/v2/activation";
 pub(crate) const FORCED_COMMENT_TARGET_WARNING: &str = "> **Forced comment target:** Tooling sent this comment under one-comment operator authorization. The source task may not be canonically associated with this issue; assess their relationship before acting on it.";
 const STATES: [&str; 5] = ["frontier", "active", "blocked", "waiting", "done"];
+/// Display-only fields an active claim may carry to name the worker's tmux
+/// window, target and pane, each set from the launcher variable beside it.
+pub(crate) const WORKER_FIELDS: [(&str, &str); 3] = [
+    ("workerWindow", "TASK_DAG_CLAIMER_TMUX_WINDOW"),
+    ("workerTarget", "TASK_DAG_CLAIMER_TMUX_TARGET"),
+    ("workerPane", "TASK_DAG_CLAIMER_TMUX_PANE"),
+];
+/// Whether a worker field value is usable: a non-blank string of at most
+/// 256 bytes with no control characters.
+pub(crate) fn worker_field_valid(value: &Value) -> bool {
+    value
+        .as_str()
+        .is_some_and(|text| bounded("worker field", text, 256).is_ok())
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]

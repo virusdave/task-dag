@@ -50,6 +50,9 @@ fn hermetic(command: &mut Command) -> &mut Command {
         "TASK_DAG_CLAIMER",
         "TASK_DAG_CLAIMER_HOST",
         "TASK_DAG_CLAIMER_PID",
+        "TASK_DAG_CLAIMER_TMUX_WINDOW",
+        "TASK_DAG_CLAIMER_TMUX_TARGET",
+        "TASK_DAG_CLAIMER_TMUX_PANE",
     ] {
         command.env_remove(name);
     }
@@ -60,7 +63,8 @@ fn hermetic(command: &mut Command) -> &mut Command {
 fn cli(cwd: &Path, args: &[&str], token: &str, time: u64) -> Output {
     cli_env(cwd, args, token, time, &[])
 }
-/// Runs the CLI with extra environment; an empty value removes the variable.
+/// Runs the CLI with extra environment. An empty value stays set and empty, which
+/// task-dag must treat like an unset variable.
 fn cli_env(cwd: &Path, args: &[&str], token: &str, time: u64, env: &[(&str, &str)]) -> Output {
     let mut command = Command::new(env!("CARGO_BIN_EXE_task-dag"));
     hermetic(&mut command)
@@ -75,13 +79,7 @@ fn cli_env(cwd: &Path, args: &[&str], token: &str, time: u64, env: &[(&str, &str
             "TASKDAG_TEST_RUNTIME_REMOTE",
             cwd.parent().unwrap().join("runtime-origin.git"),
         );
-    for (name, value) in env {
-        if value.is_empty() {
-            command.env_remove(name);
-        } else {
-            command.env(name, value);
-        }
-    }
+    command.envs(env.iter().copied());
     command.output().unwrap()
 }
 fn success(cwd: &Path, args: &[&str], token: &str, time: u64) -> serde_json::Value {
@@ -130,6 +128,7 @@ fn recover_success(
     authorization: &serde_json::Value,
     token: &str,
     time: u64,
+    env: &[(&str, &str)],
 ) -> (serde_json::Value, serde_json::Value) {
     let authorization_path = cwd.join(format!("recover-{operation}-authorization.json"));
     let receipt_path = cwd.join(format!("recover-{operation}-receipt.json"));
@@ -146,7 +145,8 @@ fn recover_success(
         authorization_path.display(),
         receipt_path.display()
     );
-    let out = hermetic(&mut Command::new("bash"))
+    let mut command = Command::new("bash");
+    hermetic(&mut command)
         .current_dir(cwd)
         .args(["-c", &script])
         .env("TASK_DAG_BIN", env!("CARGO_BIN_EXE_task-dag"))
@@ -161,8 +161,8 @@ fn recover_success(
             "TASKDAG_TEST_RUNTIME_REMOTE",
             cwd.parent().unwrap().join("runtime-origin.git"),
         )
-        .output()
-        .unwrap();
+        .envs(env.iter().copied());
+    let out = command.output().unwrap();
     assert!(
         out.status.success(),
         "recover-claim failed: {}",
@@ -1238,9 +1238,26 @@ fn bare_origin_claims_breakdown_and_ops_atomicity_ignore_historical_journal() {
         &active_authorization,
         "active-recovery-token",
         1_001,
+        &[
+            ("TASK_DAG_CLAIMER_TMUX_WINDOW", "w_7"),
+            ("TASK_DAG_CLAIMER_TMUX_PANE", "%7"),
+        ],
     );
     assert_eq!(active_public["recovered"], true);
     assert_eq!(active_receipt["claimToken"], "active-recovery-token");
+    let recovered: serde_json::Value = serde_json::from_str(&ok(
+        &a,
+        &[
+            "show",
+            "-s",
+            "--format=%B",
+            active_receipt["stateOid"].as_str().unwrap(),
+        ],
+    ))
+    .unwrap();
+    assert_eq!(recovered["workerWindow"], "w_7");
+    assert_eq!(recovered["workerPane"], "%7");
+    assert!(recovered.get("workerTarget").is_none());
     let reap_args = ["reap", late_id, "--operation-id", "late-reap"];
     uncertain(&a, &reap_args, "unused-token-000", 4_602);
     let reaped = success(&a, &reap_args, "unused-token-000", 4_602);
@@ -1259,6 +1276,7 @@ fn bare_origin_claims_breakdown_and_ops_atomicity_ignore_historical_journal() {
         &reaped_authorization,
         "reaped-recovery-token",
         4_603,
+        &[],
     );
     let (_, replayed_receipt) = recover_success(
         &a,
@@ -1268,6 +1286,7 @@ fn bare_origin_claims_breakdown_and_ops_atomicity_ignore_historical_journal() {
         &reaped_authorization,
         "different-replay-token",
         9_999,
+        &[],
     );
     assert_eq!(replayed_receipt, reaped_receipt);
     success(
@@ -1863,6 +1882,9 @@ fn bare_origin_claims_breakdown_and_ops_atomicity_ignore_historical_journal() {
         ("TASK_DAG_CLAIMER", "github-worker:%9:4242"),
         ("TASK_DAG_CLAIMER_HOST", "fleet-host"),
         ("TASK_DAG_CLAIMER_PID", "4242"),
+        ("TASK_DAG_CLAIMER_TMUX_WINDOW", "w_9"),
+        ("TASK_DAG_CLAIMER_TMUX_TARGET", "workers:9"),
+        ("TASK_DAG_CLAIMER_TMUX_PANE", "%9"),
         ("TASKDAG_SESSION_ID", ""),
     ];
     let claimed_parent = cli_env(
@@ -1892,6 +1914,43 @@ fn bare_origin_claims_breakdown_and_ops_atomicity_ignore_historical_journal() {
     assert_eq!(parent_record["owner"], "github-worker:%9:4242");
     assert_eq!(parent_record["host"], "fleet-host");
     assert_eq!(parent_record["sessionId"], "pid-4242");
+    assert_eq!(parent_record["workerWindow"], "w_9");
+    assert_eq!(parent_record["workerTarget"], "workers:9");
+    assert_eq!(parent_record["workerPane"], "%9");
+    // Renew keeps the worker that made the claim, whatever the renewing shell's variables say.
+    let renewed_parent = cli_env(
+        &a,
+        &[
+            "renew",
+            parent_id,
+            "--claim-token",
+            claimed_parent["claimToken"].as_str().unwrap(),
+            "--ttl-hours",
+            "2",
+            "--operation-id",
+            "claimer-renew",
+        ],
+        "unused-token-000",
+        106,
+        &[
+            ("TASK_DAG_CLAIMER_TMUX_WINDOW", "w_other"),
+            ("TASK_DAG_CLAIMER_TMUX_TARGET", ""),
+        ],
+    );
+    assert!(
+        renewed_parent.status.success(),
+        "{}",
+        String::from_utf8_lossy(&renewed_parent.stderr)
+    );
+    let renewed_record = active_record(parent_id);
+    assert_ne!(renewed_record["logicalId"], parent_record["logicalId"]);
+    for field in ["workerWindow", "workerTarget", "workerPane"] {
+        assert_eq!(renewed_record[field], parent_record[field], "{field}");
+    }
+    assert_eq!(
+        success(&a, &["show", parent_id], "unused-token-000", 106)["state"],
+        "active"
+    );
     let claimer_spec = root.join("claimer-spec.json");
     fs::write(
         &claimer_spec,
@@ -1922,7 +1981,10 @@ fn bare_origin_claims_breakdown_and_ops_atomicity_ignore_historical_journal() {
     assert_eq!(born["owner"], "github-worker:%9:4242");
     assert_eq!(born["host"], "fleet-host");
     assert_eq!(born["sessionId"], "pid-4242");
-    // Empty or malformed launcher values fall back to the user, HOSTNAME, and task-dag's own PID.
+    assert_eq!(born["workerPane"], "%9");
+    // Empty or malformed launcher values fall back to the user, HOSTNAME, and task-dag's own PID,
+    // and unusable worker fields are left out.
+    let long_pane = "%".repeat(257);
     let fallback = cli_env(
         &a,
         &[
@@ -1941,6 +2003,9 @@ fn bare_origin_claims_breakdown_and_ops_atomicity_ignore_historical_journal() {
             ("TASK_DAG_CLAIMER", ""),
             ("TASK_DAG_CLAIMER_HOST", ""),
             ("TASK_DAG_CLAIMER_PID", "12x"),
+            ("TASK_DAG_CLAIMER_TMUX_WINDOW", "w_ok"),
+            ("TASK_DAG_CLAIMER_TMUX_TARGET", "workers\u{7}:1"),
+            ("TASK_DAG_CLAIMER_TMUX_PANE", long_pane.as_str()),
             ("TASKDAG_SESSION_ID", ""),
         ],
     );
@@ -1953,6 +2018,65 @@ fn bare_origin_claims_breakdown_and_ops_atomicity_ignore_historical_journal() {
     let fallback_record = active_record(fallback["taskId"].as_str().unwrap());
     assert_eq!(fallback_record["owner"], "fixture-user");
     assert_eq!(fallback_record["host"], "fixture-host");
+    assert_eq!(fallback_record["workerWindow"], "w_ok");
+    assert!(fallback_record.get("workerTarget").is_none());
+    assert!(fallback_record.get("workerPane").is_none());
+    // Readers reject a stored claim whose worker fields are malformed or unknown.
+    let fallback_id = fallback["taskId"].as_str().unwrap();
+    let fallback_ref = format!("refs/heads/tasks/active/{fallback_id}");
+    let fallback_state = ok(&origin, &["rev-parse", &fallback_ref]);
+    let tree = format!("{fallback_state}^{{tree}}");
+    let parents = ok(&origin, &["rev-parse", &format!("{fallback_state}^@")]);
+    for (field, value, error) in [
+        ("workerPane", serde_json::json!(9), "malformed workerPane"),
+        (
+            "workerTarget",
+            serde_json::json!("workers\u{7}:1"),
+            "malformed workerTarget",
+        ),
+        (
+            "workerFoo",
+            serde_json::json!("x"),
+            "missing or unknown fields",
+        ),
+    ] {
+        let mut malformed = fallback_record.clone();
+        malformed[field] = value;
+        let message = serde_json::to_string(&malformed).unwrap();
+        let mut args = vec!["commit-tree", tree.as_str(), "-m", message.as_str()];
+        for parent in parents.lines() {
+            args.extend(["-p", parent]);
+        }
+        let malformed_state = ok(&origin, &args);
+        ok(
+            &origin,
+            &[
+                "update-ref",
+                &fallback_ref,
+                &malformed_state,
+                &fallback_state,
+            ],
+        );
+        let shown = cli(&a, &["show", fallback_id], "unused-token-000", 106);
+        let stderr = String::from_utf8_lossy(&shown.stderr);
+        assert!(
+            !shown.status.success() && stderr.contains(error),
+            "{field} must be rejected: {stderr}"
+        );
+        ok(
+            &origin,
+            &[
+                "update-ref",
+                &fallback_ref,
+                &fallback_state,
+                &malformed_state,
+            ],
+        );
+    }
+    assert_eq!(
+        success(&a, &["show", fallback_id], "unused-token-000", 106)["state"],
+        "active"
+    );
     let session = fallback_record["sessionId"].as_str().unwrap();
     assert!(
         session.starts_with("pid-") && session != "pid-12x" && session[4..].parse::<u32>().is_ok()

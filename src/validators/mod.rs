@@ -24,12 +24,39 @@ pub(super) fn object(
     required: &[&str],
     variants: &[&[&str]],
 ) -> Result<Value> {
+    object_with(object, kind, required, variants, false)
+}
+
+/// Like `object`, for active records, which may also carry any of the
+/// display-only worker fields; each one present must be valid.
+pub(super) fn active_object(
+    object: &str,
+    required: &[&str],
+    variants: &[&[&str]],
+) -> Result<Value> {
+    object_with(object, "active", required, variants, true)
+}
+
+fn object_with(
+    object: &str,
+    kind: &str,
+    required: &[&str],
+    variants: &[&[&str]],
+    worker_fields: bool,
+) -> Result<Value> {
     model::oid(object)?;
     let value = git::object_json(object)?;
     let map = value
         .as_object()
         .ok_or_else(|| format!("{kind} record is not an object"))?;
-    let keys: BTreeSet<&str> = map.keys().map(String::as_str).collect();
+    let mut keys: BTreeSet<&str> = map.keys().map(String::as_str).collect();
+    if worker_fields {
+        for (field, _) in model::WORKER_FIELDS {
+            if keys.remove(field) && !model::worker_field_valid(&map[field]) {
+                return Err(format!("{kind} record has a malformed {field}"));
+            }
+        }
+    }
     let valid = variants.iter().any(|extra| {
         required
             .iter()
