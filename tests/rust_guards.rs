@@ -34,6 +34,10 @@ fn git(cwd: &Path, args: &[&str], input: &str) -> String {
     let mut child = Command::new("git")
         .current_dir(cwd)
         .args(args)
+        .env("GIT_AUTHOR_NAME", "task-dag test")
+        .env("GIT_AUTHOR_EMAIL", "task-dag-test@localhost")
+        .env("GIT_COMMITTER_NAME", "task-dag test")
+        .env("GIT_COMMITTER_EMAIL", "task-dag-test@localhost")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit())
@@ -646,11 +650,11 @@ fn canonical_wrapper_fallback_chains_and_validates_repository_hook() {
     let fallback_path = root.join("fallback-bin");
     fs::create_dir(&fallback_path).unwrap();
     for tool in ["bash", "cat", "dirname", "stat"] {
-        std::os::unix::fs::symlink(
-            Path::new("/run/current-system/sw/bin").join(tool),
-            fallback_path.join(tool),
-        )
-        .unwrap();
+        let source = std::env::split_paths(&std::env::var_os("PATH").unwrap())
+            .map(|directory| directory.join(tool))
+            .find(|candidate| candidate.is_file())
+            .unwrap();
+        std::os::unix::fs::symlink(source, fallback_path.join(tool)).unwrap();
     }
 
     for old_cli in [false, true] {
@@ -670,7 +674,16 @@ fn canonical_wrapper_fallback_chains_and_validates_repository_hook() {
         } else {
             command.env_remove("TASK_DAG_BIN");
         }
-        let mut child = command.spawn().unwrap();
+        // Another test's fork can briefly hold the just-written hook open.
+        let mut child = (0..50)
+            .find_map(|_| match command.spawn() {
+                Err(error) if error.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                    None
+                }
+                result => Some(result.unwrap()),
+            })
+            .unwrap();
         child.stdin.take().unwrap().write_all(input).unwrap();
         let output = child.wait_with_output().unwrap();
         assert!(
